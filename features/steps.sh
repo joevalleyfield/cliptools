@@ -123,7 +123,14 @@ step_when_run() {
     SCENARIO_RESET=1
   fi
 
-  (cd "$TESTDIR" && eval "$cmd") || fail "Command failed: $cmd"
+  (
+    cd "$TESTDIR" || exit 1
+    set +e
+    eval "$cmd"
+    rc=$?
+    set -e
+    exit "$rc"
+  ) || true
 }
 
 # -------------------------
@@ -135,6 +142,9 @@ step_then() {
   case "$line" in
     Then\ the\ ledger\ should\ contain*|And\ the\ ledger\ should\ contain* )
       step_then_ledger_contains "$line"
+      ;;
+    Then\ pbpaste\ should\ contain:\ *|And\ pbpaste\ should\ contain:\ * )
+      step_then_pbpaste_block "$line"
       ;;
     Then\ the\ clipboard\ bundle\ should\ show*|And\ the\ clipboard\ bundle\ should\ show* )
       step_then_clipboard_shows "$line"
@@ -181,4 +191,21 @@ step_then_pbpaste_contains() {
 
   clipboard_contents | grep -F "$quoted" >/dev/null || \
     fail "Clipboard missing '$quoted'"
+}
+
+step_then_pbpaste_block() {
+  local sentinel='"""' raw block content=""
+  # read until sentinel line
+  while IFS= read -r raw; do
+    block="$(strip_ws "$raw")"
+    [[ -z "$block" ]] && continue
+    break
+  done
+  [[ "$block" == "$sentinel" ]] || fail "Expected '$sentinel' after pbpaste should contain:"
+  while IFS= read -r raw; do
+    block="$(strip_ws "$raw")"
+    [[ "$block" == "$sentinel" ]] && break
+    content+="$raw"$'\n'
+  done
+  clipboard_contents | grep -F "$content" >/dev/null || fail "Clipboard missing expected block"
 }

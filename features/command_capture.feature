@@ -1,19 +1,25 @@
 Feature: Command capture
   Scenario: Fresh command capture
     When I run: cliprun echo hi
-    Then the ledger should contain 2 entries
-    And pbpaste should contain "BEGIN CMD"
+    Then the ledger should contain 1 entries
+    And pbpaste should contain "$ echo hi"
     And pbpaste should contain "hi"
 
   Scenario: Capturing stderr
     When I run: cliprun sh -c "echo err >&2"
-    Then the ledger should contain 2 entries
-    And pbpaste should contain "STDERR"
-    And pbpaste should contain "err"
+    Then the ledger should contain 1 entries
+    And pbpaste should contain "$ sh -c echo err >&2"
+    And pbpaste should contain "2> err"
+    And pbpaste should contain "2> err"
 
   Scenario: Appending multiple commands
     When I run: cliprun echo A
     When I run: cliprun --append echo B
-    Then the ledger should contain 4 entries
+    Then the ledger should contain 2 entries
     And pbpaste should contain "echo A"
     And pbpaste should contain "echo B"
+
+  Scenario: Capturing exit code in ledger
+    When I run: cliprun sh -c "exit 42"
+    Then the ledger should contain 1 entries
+    And pbpaste should contain "$ sh -c exit 42"

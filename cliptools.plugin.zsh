@@ -158,6 +158,8 @@ for env_name, field in [
     ("ENTRY_LANG", "lang"),
     ("ENTRY_BLOB", "blob"),
     ("ENTRY_TEXT", "text"),
+    ("ENTRY_TRANSCRIPT", "transcript"),
+    ("ENTRY_EXIT", "exit"),
     ("ENTRY_SKIP", "skip_reason"),
 ]:
     val = opt(env_name)
@@ -167,6 +169,7 @@ for env_name, field in [
 for env_name, field in [
     ("ENTRY_BYTES", "bytes"),
     ("ENTRY_CAPTURED", "captured_bytes"),
+    ("ENTRY_EXIT", "exit"),
 ]:
     ival = opt_int(env_name)
     if ival is not None:
@@ -250,10 +253,16 @@ for ent in entries:
     elif t == "cmd":
         cmd = ent.get("cmd", [])
         cmd_json = json.dumps(cmd)
+        transcript = ent.get("transcript", "")
+        exit_code = ent.get("exit")
         out.append(f"##### BEGIN CMD: {cmd_json}\n")
         out.append("```text\n")
-        out.append(" ".join(cmd) + "\n")
+        out.append(transcript)
+        if not transcript.endswith("\n"):
+            out.append("\n")
         out.append("```\n")
+        if exit_code is not None:
+            out.append(f"_exit={exit_code}_\n")
         out.append("##### END CMD\n\n")
 
     elif t in ("stdout", "stderr"):
@@ -391,7 +400,7 @@ cliprun() {
         cat <<'EOF'
 Usage: cliprun [--fresh|--append] CMD [ARG...]
 
-Runs CMD, records cmd/stdout/stderr into the ledger, and renders the full session to the clipboard.
+Runs CMD, records a single transcript entry (cmd + interleaved stdout/stderr), and renders the full session to the clipboard.
 Flags:
   --fresh    reset the ledger before running
   --append   keep existing ledger (default)
@@ -414,29 +423,52 @@ EOF
   [[ $APPEND -eq 0 ]] && __clip_reset_ledger
 
   local -a cmd=( "$@" )
-  local cmd_json out err rc
+  local cmd_json transcript rc
   cmd_json="$(__clip_json_array "${cmd[@]}")"
 
-  out="$(command mktemp -t cliprun.out.XXXXXX)" || { echo "cliprun: mktemp failed" >&2; return 1; }
-  err="$(command mktemp -t cliprun.err.XXXXXX)" || { echo "cliprun: mktemp failed" >&2; command rm -f "$out"; return 1; }
+  transcript="$(ENTRY_CMD="$cmd_json" CLIPTOOLS_FAKE_CLIPBOARD="${CLIPTOOLS_FAKE_CLIPBOARD:-}" python3 - <<'PY'
+import os, json, sys, selectors, subprocess
 
-  ( "${cmd[@]}" > >(command tee "$out") 2> >(command tee "$err" >&2) )
+cmd = json.loads(os.environ["ENTRY_CMD"])
+
+proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+sel = selectors.DefaultSelector()
+sel.register(proc.stdout, selectors.EVENT_READ, data="out")
+sel.register(proc.stderr, selectors.EVENT_READ, data="err")
+
+events = []
+
+def handle_stream(fobj, label):
+    line = fobj.readline()
+    if line == "":
+        sel.unregister(fobj)
+        return
+    if label == "err":
+        sys.stderr.write(line)
+        prefix = "2> "
+    else:
+        sys.stdout.write(line)
+        prefix = ""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    events.append(prefix + line)
+
+while sel.get_map():
+    for key, _ in sel.select():
+        handle_stream(key.fileobj, key.data)
+
+rc = proc.wait()
+
+transcript = "$ " + " ".join(cmd) + "\n" + "".join(events) + f"[exit {rc}]\n"
+print(transcript, end="")
+PY
+)"
   rc=$?
 
-  __clip_append_entry cmd "ENTRY_CMD=$cmd_json"
-
-  local stdout_text stderr_text
-  stdout_text="$(command cat "$out")"
-  stderr_text="$(command cat "$err")"
-
-  if [[ -n "$stdout_text" ]]; then
-    __clip_append_entry stdout "ENTRY_TEXT=$stdout_text"
-  fi
-  if [[ -n "$stderr_text" ]]; then
-    __clip_append_entry stderr "ENTRY_TEXT=$stderr_text"
-  fi
-
-  command rm -f "$out" "$err"
+  __clip_append_entry cmd \
+    "ENTRY_CMD=$cmd_json" \
+    "ENTRY_TRANSCRIPT=$transcript" \
+    "ENTRY_EXIT=$rc"
 
   __clip_render_and_copy || return 1
 
