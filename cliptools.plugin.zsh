@@ -1,190 +1,454 @@
-# Copy files to clipboard in a ChatGPT-friendly bundle.
-# Usage:
-#   clipfiles [--relative] [--max-bytes N] [--no-skip-binary] FILE...
-# Examples:
-#   clipfiles src/app.py README.md
-#   clipfiles --relative --max-bytes 200000 $(git ls-files ':!*.png')
+# Cliptools: ledger-driven clipboard bundles for macOS + Zsh
 
-__clipfiles_help() {
-  cat <<'EOF'
-Usage: clipfiles [--relative] [--max-bytes N] [--no-skip-binary] FILE...
+# -------------------------
+# Shared helpers
+# -------------------------
 
-Copies a bundle of files to the macOS clipboard (pbcopy) in an LLM-friendly format:
-- BEGIN/END section per file
-- Markdown code fences with language + filename
-- Skips binary-like files unless --no-skip-binary
-- --relative shows paths relative to git root (or CWD)
-- --max-bytes N truncates large files to N bytes (prints note)
-
-Examples:
-  clipfiles README.md src/app.py
-  clipfiles --relative --max-bytes 200000 $(git ls-files ':!*.png')
-EOF
+__clip_ledger_path() {
+  local path="${CLIPTOOLS_LEDGER:-$HOME/.cliptools/session.jsonl}"
+  printf "%s" "$path"
 }
 
-clipfiles() {
-  local REL=0 MAX_BYTES=0 SKIP_BIN=1
+__clip_ensure_dir() {
+  local path="$1"
+  /bin/mkdir -p "$path"
+}
 
-  # Parse flags
+__clip_reset_ledger() {
+  local ledger="$(__clip_ledger_path)" dir
+  dir="$(command dirname "$ledger")"
+  __clip_ensure_dir "$dir"
+  : > "$ledger"
+}
+
+__clip_lang() {
+  local f="$1" ext base
+  base="${f##*/}"
+  ext="${f##*.}"
+  ext="$(printf '%s' "$ext" | command tr 'A-Z' 'a-z')"
+  case "$ext" in
+    c) echo c ;;
+    cc|cxx|cpp|hpp|hh|hxx) echo cpp ;;
+    h) echo c ;;
+    py) echo python ;;
+    ipynb) echo json ;;
+    js|mjs|cjs) echo javascript ;;
+    ts) echo typescript ;;
+    jsx) echo jsx ;;
+    tsx) echo tsx ;;
+    json) echo json ;;
+    yml|yaml) echo yaml ;;
+    toml) echo toml ;;
+    ini|cfg|conf) echo ini ;;
+    md|markdown) echo markdown ;;
+    sh|bash|zsh) echo bash ;;
+    fish) echo fish ;;
+    html|htm) echo html ;;
+    css|scss|sass|less) echo css ;;
+    sql) echo sql ;;
+    go) echo go ;;
+    rs) echo rust ;;
+    java) echo java ;;
+    kt) echo kotlin ;;
+    php) echo php ;;
+    rb) echo ruby ;;
+    mk) echo make ;;
+    cmake) echo cmake ;;
+    txt) echo text ;;
+    *)
+      case "$base" in
+        .env*) echo ini ;;
+        Dockerfile) echo dockerfile ;;
+        Makefile) echo make ;;
+        CMakeLists.txt) echo cmake ;;
+        *) echo "" ;;
+      esac
+    ;;
+  esac
+}
+
+__clip_abspath() {
+  local f="$1" dir base
+  dir="$(cd "$(command dirname "$f")" 2>/dev/null && pwd -P)" || return 1
+  base="$(command basename "$f")"
+  printf "%s/%s" "$dir" "$base"
+}
+
+__clip_relpath() {
+  local abs="$1" root root_real pwd_real
+  if command -v git >/dev/null 2>&1 && git rev-parse --show-toplevel >/dev/null 2>&1; then
+    root="$(git rev-parse --show-toplevel)"
+  else
+    root="$PWD"
+  fi
+  root_real="$(cd "$root" 2>/dev/null && pwd -P)"
+  pwd_real="$(pwd -P)"
+  case "$abs" in
+    "$root_real"/*) printf "%s" "${abs#$root_real/}" ;;
+    "$pwd_real"/*) printf "%s" "${abs#$pwd_real/}" ;;
+    *) printf "%s" "$abs" ;;
+  esac
+}
+
+__clip_is_binary() {
+  local f="$1" mime
+  if command -v file >/dev/null 2>&1; then
+    mime="$(command file -b --mime-type "$f" 2>/dev/null)"
+    [[ "$mime" == text/* || "$mime" == application/json || "$mime" == application/xml ]] && return 1
+    [[ "$mime" == application/*yaml* ]] && return 1
+    return 0
+  fi
+  LC_ALL=C command grep -q $'\000' "$f" 2>/dev/null
+}
+
+__clip_pbcopy() {
+  if [[ -n "${CLIPTOOLS_FAKE_CLIPBOARD:-}" ]]; then
+    cat > "${CLIPTOOLS_FAKE_CLIPBOARD}"
+    return 0
+  fi
+  if ! command -v pbcopy >/dev/null 2>&1; then
+    echo "cliptools: pbcopy not found (macOS clipboard required)" >&2
+    return 1
+  fi
+  command pbcopy
+}
+
+__clip_json_array() {
+  # Prints a JSON array from provided arguments
+  python3 - "$@" <<'PY'
+import json, sys
+print(json.dumps(sys.argv[1:]))
+PY
+}
+
+__clip_append_entry() {
+  local type="$1"; shift || true
+  local ledger="$(__clip_ledger_path)" ts
+  local -a envs
+  ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  envs=( "LEDGER_PATH=$ledger" "ENTRY_TYPE=$type" "ENTRY_TS=$ts" )
+  envs+=( "$@" )
+  env "${envs[@]}" python3 - <<'PY'
+import json, os, pathlib
+
+ledger = os.environ["LEDGER_PATH"]
+obj = {"ts": os.environ["ENTRY_TS"], "type": os.environ["ENTRY_TYPE"]}
+
+def opt(name):
+    v = os.environ.get(name)
+    return v
+
+def opt_int(name):
+    v = os.environ.get(name)
+    if v is None or v == "":
+        return None
+    try:
+        return int(v)
+    except ValueError:
+        return None
+
+def opt_bool(name):
+    v = os.environ.get(name)
+    if v is None:
+        return None
+    return v == "1"
+
+for env_name, field in [
+    ("ENTRY_PATH", "path"),
+    ("ENTRY_LANG", "lang"),
+    ("ENTRY_BLOB", "blob"),
+    ("ENTRY_TEXT", "text"),
+    ("ENTRY_SKIP", "skip_reason"),
+]:
+    val = opt(env_name)
+    if val is not None:
+        obj[field] = val
+
+for env_name, field in [
+    ("ENTRY_BYTES", "bytes"),
+    ("ENTRY_CAPTURED", "captured_bytes"),
+]:
+    ival = opt_int(env_name)
+    if ival is not None:
+        obj[field] = ival
+
+b = opt_bool("ENTRY_TRUNCATED")
+if b is not None:
+    obj["truncated"] = b
+
+cmd_json = opt("ENTRY_CMD")
+if cmd_json:
+    try:
+        obj["cmd"] = json.loads(cmd_json)
+    except json.JSONDecodeError:
+        obj["cmd"] = cmd_json
+
+pathlib.Path(ledger).parent.mkdir(parents=True, exist_ok=True)
+with open(ledger, "a", encoding="utf-8") as f:
+    f.write(json.dumps(obj, ensure_ascii=False))
+    f.write("\n")
+PY
+}
+
+__clip_render_to_file() {
+  local out="$1" ledger="$(__clip_ledger_path)"
+  env LEDGER_PATH="$ledger" python3 - <<'PY' >"$out"
+import json, os, sys, pathlib
+
+ledger = os.environ["LEDGER_PATH"]
+entries = []
+p = pathlib.Path(ledger)
+if p.exists():
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entries.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+
+out = []
+out.append(f"##### FILE BUNDLE ({len(entries)} entries) #####\n\n")
+
+for ent in entries:
+    t = ent.get("type", "")
+    if t == "file":
+        path = ent.get("path", "")
+        skip = ent.get("skip_reason")
+        if skip == "missing":
+            out.append(f"##### BEGIN FILE: {path} (NOT FOUND)\n##### END FILE\n\n")
+            continue
+        if skip == "directory":
+            out.append(f"##### BEGIN FILE: {path} (DIRECTORY)\n")
+            out.append("This is a directory; skipping contents. Consider archiving or selecting specific files.\n")
+            out.append("##### END FILE\n\n")
+            continue
+        if skip == "binary":
+            size = ent.get("bytes", "?")
+            out.append(f"##### BEGIN FILE: {path} (BINARY, {size} bytes)\n")
+            out.append("Binary-like file skipped. Provide a text representation if needed.\n")
+            out.append("##### END FILE\n\n")
+            continue
+
+        bytes_val = ent.get("bytes", "?")
+        lang = ent.get("lang", "")
+        blob = ent.get("blob", "")
+        fence = f"```{lang} filename=\"{path}\"" if lang else f"``` filename=\"{path}\""
+        out.append(f"##### BEGIN FILE: {path} ({bytes_val} bytes)\n")
+        out.append(fence + "\n")
+        out.append(blob)
+        if not blob.endswith("\n"):
+            out.append("\n")
+        out.append("```\n")
+        if ent.get("truncated"):
+            cap = ent.get("captured_bytes")
+            if cap is None:
+                cap = len(blob.encode())
+            out.append(f"_[Truncated to {cap} bytes out of {bytes_val}]_\n")
+        out.append("##### END FILE\n\n")
+
+    elif t == "cmd":
+        cmd = ent.get("cmd", [])
+        cmd_json = json.dumps(cmd)
+        out.append(f"##### BEGIN CMD: {cmd_json}\n")
+        out.append("```text\n")
+        out.append(" ".join(cmd) + "\n")
+        out.append("```\n")
+        out.append("##### END CMD\n\n")
+
+    elif t in ("stdout", "stderr"):
+        label = "STDOUT" if t == "stdout" else "STDERR"
+        text = ent.get("text", "")
+        size = len(text.encode())
+        out.append(f"##### BEGIN {label} ({size} bytes)\n")
+        out.append("```text\n")
+        out.append(text)
+        if not text.endswith("\n"):
+            out.append("\n")
+        out.append("```\n")
+        out.append(f"##### END {label}\n\n")
+
+sys.stdout.write("".join(out))
+PY
+}
+
+__clip_render_and_copy() {
+  local tmp
+  tmp="$(command mktemp -t cliprender.XXXXXX)" || { echo "cliprender: mktemp failed" >&2; return 1; }
+  __clip_render_to_file "$tmp" || { command rm -f "$tmp"; return 1; }
+  __clip_pbcopy < "$tmp"
+  command rm -f "$tmp"
+}
+
+__clip_capture_file_entry() {
+  local f="$1" rel="$2" max_bytes="$3" skip_bin="$4"
+  local abs showpath lang bytes captured truncated=0 blob skip_reason size
+
+  if [[ ! -e "$f" ]]; then
+    __clip_append_entry file "ENTRY_PATH=$f" "ENTRY_SKIP=missing"
+    return 1
+  fi
+
+  abs="$(__clip_abspath "$f")" || abs="$f"
+  showpath="$abs"
+  [[ $rel -eq 1 ]] && showpath="$(__clip_relpath "$abs")"
+
+  if [[ -d "$f" ]]; then
+    __clip_append_entry file "ENTRY_PATH=$showpath" "ENTRY_SKIP=directory"
+    return 0
+  fi
+
+  if [[ $skip_bin -eq 1 ]] && __clip_is_binary "$f"; then
+    size=$(command stat -f%z "$f" 2>/dev/null || command wc -c <"$f")
+    size="${size//[[:space:]]/}"
+    __clip_append_entry file "ENTRY_PATH=$showpath" "ENTRY_SKIP=binary" "ENTRY_BYTES=$size"
+    return 0
+  fi
+
+  lang="$(__clip_lang "$f")"
+  bytes=$(command wc -c <"$f" 2>/dev/null || echo 0)
+  bytes="${bytes//[[:space:]]/}"
+
+  if [[ $max_bytes -gt 0 && $bytes -gt $max_bytes ]]; then
+    blob="$(command head -c "$max_bytes" "$f")"
+    captured="$max_bytes"
+    truncated=1
+  else
+    blob="$(command cat "$f")"
+    captured="$bytes"
+  fi
+
+  __clip_append_entry file \
+    "ENTRY_PATH=$showpath" \
+    "ENTRY_LANG=$lang" \
+    "ENTRY_BLOB=$blob" \
+    "ENTRY_BYTES=$bytes" \
+    "ENTRY_CAPTURED=$captured" \
+    "ENTRY_TRUNCATED=$truncated"
+}
+
+# -------------------------
+# Commands
+# -------------------------
+
+clipfiles() {
+  local REL=0 MAX_BYTES=0 SKIP_BIN=1 APPEND=1
+
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      -h|--help) __clipfiles_help; return 0 ;;
+      -h|--help)
+        cat <<'EOF'
+Usage: clipfiles [--relative] [--max-bytes N] [--no-skip-binary] [--fresh|--append] FILE...
+
+Copies a bundle of files to the macOS clipboard (pbcopy) using a ledger-backed session.
+Flags:
+  --relative         show paths relative to git root (or CWD)
+  --max-bytes N      truncate files to N bytes (note is added)
+  --no-skip-binary   include binary-like files verbatim
+  --fresh            reset the ledger before adding entries
+  --append           keep existing ledger (default)
+EOF
+        return 0
+        ;;
       --relative) REL=1; shift ;;
       --max-bytes) MAX_BYTES="$2"; shift 2 ;;
       --no-skip-binary) SKIP_BIN=0; shift ;;
+      --fresh) APPEND=0; shift ;;
+      --append) APPEND=1; shift ;;
       --) shift; break ;;
       -*) echo "clipfiles: unknown option: $1" >&2; return 2 ;;
       *) break ;;
     esac
   done
+
   if [[ $# -lt 1 ]]; then
-    echo "Usage: clipfiles [--relative] [--max-bytes N] [--no-skip-binary] FILE..." >&2
+    echo "Usage: clipfiles [--relative] [--max-bytes N] [--no-skip-binary] [--fresh|--append] FILE..." >&2
     return 2
   fi
 
+  [[ $APPEND -eq 0 ]] && __clip_reset_ledger
 
-  __clip_lang() {
-    local f="$1" ext base
-    base="${f##*/}"
-    ext="${f##*.}"
-    ext="$(printf '%s' "$ext" | command tr 'A-Z' 'a-z')"
-    case "$ext" in
-      c) echo c ;;
-      cc|cxx|cpp|hpp|hh|hxx) echo cpp ;;
-      h) echo c ;;
-      py) echo python ;;
-      ipynb) echo json ;;
-      js|mjs|cjs) echo javascript ;;
-      ts) echo typescript ;;
-      jsx) echo jsx ;;
-      tsx) echo tsx ;;
-      json) echo json ;;
-      yml|yaml) echo yaml ;;
-      toml) echo toml ;;
-      ini|cfg|conf) echo ini ;;
-      md|markdown) echo markdown ;;
-      sh|bash|zsh) echo bash ;;
-      fish) echo fish ;;
-      html|htm) echo html ;;
-      css|scss|sass|less) echo css ;;
-      sql) echo sql ;;
-      go) echo go ;;
-      rs) echo rust ;;
-      java) echo java ;;
-      kt) echo kotlin ;;
-      php) echo php ;;
-      rb) echo ruby ;;
-      mk) echo make ;;
-      cmake) echo cmake ;;
-      txt) echo text ;;
-      *)
-        case "$base" in
-          .env*) echo ini ;;
-          Dockerfile) echo dockerfile ;;
-          Makefile) echo make ;;
-          CMakeLists.txt) echo cmake ;;
-          *) echo "" ;;
-        esac
-      ;;
-    esac
-  }
+  local f had_warn=0
+  for f in "$@"; do
+    __clip_capture_file_entry "$f" "$REL" "$MAX_BYTES" "$SKIP_BIN" || had_warn=1
+  done
 
-  __clip_abspath() {
-    local f="$1" dir base
-    dir="$(cd "$(command dirname "$f")" 2>/dev/null && pwd -P)" || return 1
-    base="$(command basename "$f")"
-    printf "%s/%s" "$dir" "$base"
-  }
-
-  __clip_relpath() {
-    local abs="$1" root
-    if command -v git >/dev/null 2>&1 && git rev-parse --show-toplevel >/dev/null 2>&1; then
-      root="$(git rev-parse --show-toplevel)"
-    else
-      root="$PWD"
-    fi
-    case "$abs" in
-      "$root"/*) printf "%s" "${abs#$root/}" ;;
-      *) printf "%s" "$abs" ;;
-    esac
-  }
-
-  __clip_is_binary() {
-    local f="$1" mime
-    if command -v file >/dev/null 2>&1; then
-      mime="$(command file -b --mime-type "$f" 2>/dev/null)"
-      [[ "$mime" == text/* || "$mime" == application/json || "$mime" == application/xml ]] && return 1
-      [[ "$mime" == application/*yaml* ]] && return 1
-      return 0
-    fi
-    LC_ALL=C command grep -q $'\000' "$f" 2>/dev/null
-  }
-
-  local out tmp had_warn=0
-  tmp="$(command mktemp -t clipfiles.XXXXXX)" || { echo "mktemp failed" >&2; return 1; }
-  # echo "[debug] tmp=$tmp" >&2
-
-  {
-    printf "##### FILE BUNDLE (%s files) #####\n\n" "$#"
-    local f abs showpath lang size bytes
-    for f in "$@"; do
-      if [[ ! -e "$f" ]]; then
-        printf "##### BEGIN FILE: %s (NOT FOUND)\n##### END FILE\n\n" "$f"
-        had_warn=1
-        continue
-      fi
-      abs="$(__clip_abspath "$f")" || abs="$f"
-      showpath="$abs"
-      [[ $REL -eq 1 ]] && showpath="$(__clip_relpath "$abs")"
-
-      if [[ -d "$f" ]]; then
-        printf "##### BEGIN FILE: %s (DIRECTORY)\n" "$showpath"
-        printf "This is a directory; skipping contents. Consider archiving or selecting specific files.\n"
-        printf "##### END FILE\n\n"
-        continue
-      fi
-
-      if [[ $SKIP_BIN -eq 1 ]] && __clip_is_binary "$f"; then
-        size=$(command stat -f%z "$f" 2>/dev/null || command wc -c <"$f")
-        printf "##### BEGIN FILE: %s (BINARY, %s bytes)\n" "$showpath" "$size"
-        printf "Binary-like file skipped. Provide a text representation if needed.\n"
-        printf "##### END FILE\n\n"
-        continue
-      fi
-
-      lang="$(__clip_lang "$f")"
-      bytes=$(command wc -c <"$f" 2>/dev/null || echo 0)
-      # bytes is space-padded on BSD wc; strip all whitespace to get a clean integer
-      bytes="${bytes//[[:space:]]/}"
-      printf "##### BEGIN FILE: %s (%s bytes)\n" "$showpath" "$bytes"
-      if [[ -n "$lang" ]]; then
-        printf '```%s filename="%s"\n' "$lang" "$showpath"
-      else
-        printf '``` filename="%s"\n' "$showpath"
-      fi
-
-      if [[ $MAX_BYTES -gt 0 && $bytes -gt $MAX_BYTES ]]; then
-        # printf "[debug] emitting %s bytes from %s\n" "$bytes" "$showpath" "into $f with head">&2
-        command head -c "$MAX_BYTES" "$f"
-        printf '\n```\n'
-        printf "_[Truncated to %s bytes out of %s]_\n" "$MAX_BYTES" "$bytes"
-      else
-        # printf "[debug] emitting %s (all the) bytes from %s\n" "$bytes" "$showpath" "into $f with cat">&2
-        command cat "$f"
-        printf '\n```\n'
-      fi
-
-      printf "##### END FILE\n\n"
-    done
-  } >"$tmp"
-
-  # clipboard + cleanup
-  command pbcopy < "$tmp"
-  #command rm -f "$tmp"
+  __clip_render_and_copy || return 1
 
   if [[ $had_warn -ne 0 ]]; then
     echo "clipfiles: completed with warnings (see NOT FOUND/BINARY markers). Bundle is in clipboard." >&2
   else
     echo "clipfiles: bundle copied to clipboard." >&2
   fi
+}
+
+cliprun() {
+  local APPEND=1
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help)
+        cat <<'EOF'
+Usage: cliprun [--fresh|--append] CMD [ARG...]
+
+Runs CMD, records cmd/stdout/stderr into the ledger, and renders the full session to the clipboard.
+Flags:
+  --fresh    reset the ledger before running
+  --append   keep existing ledger (default)
+EOF
+        return 0
+        ;;
+      --fresh) APPEND=0; shift ;;
+      --append) APPEND=1; shift ;;
+      --) shift; break ;;
+      -*) echo "cliprun: unknown option: $1" >&2; return 2 ;;
+      *) break ;;
+    esac
+  done
+
+  if [[ $# -lt 1 ]]; then
+    echo "Usage: cliprun [--fresh|--append] CMD [ARG...]" >&2
+    return 2
+  fi
+
+  [[ $APPEND -eq 0 ]] && __clip_reset_ledger
+
+  local -a cmd=( "$@" )
+  local cmd_json out err rc
+  cmd_json="$(__clip_json_array "${cmd[@]}")"
+
+  out="$(command mktemp -t cliprun.out.XXXXXX)" || { echo "cliprun: mktemp failed" >&2; return 1; }
+  err="$(command mktemp -t cliprun.err.XXXXXX)" || { echo "cliprun: mktemp failed" >&2; command rm -f "$out"; return 1; }
+
+  ( "${cmd[@]}" > >(command tee "$out") 2> >(command tee "$err" >&2) )
+  rc=$?
+
+  __clip_append_entry cmd "ENTRY_CMD=$cmd_json"
+
+  local stdout_text stderr_text
+  stdout_text="$(command cat "$out")"
+  stderr_text="$(command cat "$err")"
+
+  if [[ -n "$stdout_text" ]]; then
+    __clip_append_entry stdout "ENTRY_TEXT=$stdout_text"
+  fi
+  if [[ -n "$stderr_text" ]]; then
+    __clip_append_entry stderr "ENTRY_TEXT=$stderr_text"
+  fi
+
+  command rm -f "$out" "$err"
+
+  __clip_render_and_copy || return 1
+
+  return "$rc"
+}
+
+cliprender() {
+  __clip_render_and_copy
+}
+
+clipclear() {
+  __clip_reset_ledger
+  : | __clip_pbcopy
+  echo "clipclear: ledger cleared and clipboard emptied."
 }
