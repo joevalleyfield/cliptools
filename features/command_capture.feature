@@ -19,6 +19,12 @@ Feature: Command capture
     And pbpaste should contain "echo A"
     And pbpaste should contain "echo B"
 
+  Scenario: Default cliprun truncates previous entries
+    When I run: cliprun echo old
+    When I run: cliprun echo new
+    Then the ledger should contain 1 entries
+    And pbpaste should contain "$ echo new"
+
   Scenario: Capturing exit code in ledger
     When I run: cliprun sh -c "exit 42"
     Then the ledger should contain 1 entries

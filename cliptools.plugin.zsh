@@ -341,7 +341,7 @@ __clip_capture_file_entry() {
 # -------------------------
 
 clipfiles() {
-  local REL=0 MAX_BYTES=0 SKIP_BIN=1 APPEND=1
+  local REL=0 MAX_BYTES=0 SKIP_BIN=1 APPEND=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -354,8 +354,8 @@ Flags:
   --relative         show paths relative to git root (or CWD)
   --max-bytes N      truncate files to N bytes (note is added)
   --no-skip-binary   include binary-like files verbatim
-  --fresh            reset the ledger before adding entries
-  --append           keep existing ledger (default)
+  --fresh            reset the ledger before adding entries (default)
+  --append           keep existing ledger
 EOF
         return 0
         ;;
@@ -392,7 +392,7 @@ EOF
 }
 
 cliprun() {
-  local APPEND=1
+  local APPEND=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -402,8 +402,8 @@ Usage: cliprun [--fresh|--append] CMD [ARG...]
 
 Runs CMD, records a single transcript entry (cmd + interleaved stdout/stderr), and renders the full session to the clipboard.
 Flags:
-  --fresh    reset the ledger before running
-  --append   keep existing ledger (default)
+  --fresh    reset the ledger before running (default)
+  --append   keep existing ledger
 EOF
         return 0
         ;;

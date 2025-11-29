@@ -34,17 +34,12 @@ Supports:
 - truncation via `--max-bytes`
 - full-path annotation via `filename="…"`;
 
-You can also append:
+Ledger is truncated by default. Use `--append` to preserve the previous
+entries and regenerate the full bundle:
 
 ```
 clipfiles --append file1 file2 …
 ```
-
-Appending means:
-
-- Existing session ledger is preserved  
-- New entries are appended  
-- Clipboard output is regenerated from the entire session  
 
 ### `cliprun`
 Runs a command, captures its stdout/stderr into the ledger, and produces
@@ -69,6 +64,8 @@ Ledger entries:
 ```
 
 Clipboard always reflects the *entire* session unless `--fresh` is used.
+By default each `cliprun` truncates the ledger; pass `--append` to keep
+earlier entries and re-render everything.
 
 ### `cliprender`
 Re-renders the current ledger into a bundle without changing the log.
@@ -188,7 +185,7 @@ cliptools keeps a low profile:
 
 - no external dependencies  
 - pure Zsh + macOS clipboard tools  
-- ledger-based append semantics  
+- explicit append flag when you want to keep history  
 - structured clipboard bundles for LLM workflows  
 - stable test-backed behavior  
 
