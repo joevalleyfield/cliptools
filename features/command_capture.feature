@@ -2,6 +2,7 @@ Feature: Command capture
   Scenario: Fresh command capture
     When I run: cliprun echo hi
     Then the ledger should contain 1 entries
+    And pbpaste should contain "```zsh"
     And pbpaste should contain "$ echo hi"
     And pbpaste should contain "hi"
 
@@ -9,7 +10,6 @@ Feature: Command capture
     When I run: cliprun sh -c "echo err >&2"
     Then the ledger should contain 1 entries
     And pbpaste should contain "$ sh -c echo err >&2"
-    And pbpaste should contain "2> err"
     And pbpaste should contain "2> err"
 
   Scenario: Appending multiple commands
@@ -29,3 +29,4 @@ Feature: Command capture
     When I run: cliprun sh -c "exit 42"
     Then the ledger should contain 1 entries
     And pbpaste should contain "$ sh -c exit 42"
+    And pbpaste should contain "[exit 42]"

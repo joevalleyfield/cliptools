@@ -121,6 +121,12 @@ print(json.dumps(sys.argv[1:]))
 PY
 }
 
+__clip_shell_name() {
+  local shell="${ZSH_NAME:-${SHELL##*/}}"
+  [[ -n "$shell" ]] || shell="sh"
+  printf "%s" "$shell"
+}
+
 __clip_append_entry() {
   local type="$1"; shift || true
   local ledger="$(__clip_ledger_path)" ts
@@ -160,6 +166,7 @@ for env_name, field in [
     ("ENTRY_TEXT", "text"),
     ("ENTRY_TRANSCRIPT", "transcript"),
     ("ENTRY_EXIT", "exit"),
+    ("ENTRY_SHELL", "shell"),
     ("ENTRY_SKIP", "skip_reason"),
 ]:
     val = opt(env_name)
@@ -252,17 +259,16 @@ for ent in entries:
 
     elif t == "cmd":
         cmd = ent.get("cmd", [])
-        cmd_json = json.dumps(cmd)
+        import shlex
+        shell = ent.get("shell") or "sh"
+        cmd_display = " ".join(shlex.quote(x) for x in cmd) if cmd else shell
         transcript = ent.get("transcript", "")
-        exit_code = ent.get("exit")
-        out.append(f"##### BEGIN CMD: {cmd_json}\n")
-        out.append("```text\n")
+        out.append(f"##### BEGIN CMD ({cmd_display})\n")
+        out.append(f"```{shell}\n")
         out.append(transcript)
         if not transcript.endswith("\n"):
             out.append("\n")
         out.append("```\n")
-        if exit_code is not None:
-            out.append(f"_exit={exit_code}_\n")
         out.append("##### END CMD\n\n")
 
     elif t in ("stdout", "stderr"):
@@ -423,11 +429,17 @@ EOF
   [[ $APPEND -eq 0 ]] && __clip_reset_ledger
 
   local -a cmd=( "$@" )
-  local cmd_json transcript rc
+  local cmd_json transcript rc shell_name
   cmd_json="$(__clip_json_array "${cmd[@]}")"
+  shell_name="$(__clip_shell_name)"
 
   transcript="$(ENTRY_CMD="$cmd_json" CLIPTOOLS_FAKE_CLIPBOARD="${CLIPTOOLS_FAKE_CLIPBOARD:-}" python3 - <<'PY'
 import os, json, sys, selectors, subprocess
+
+try:
+    mirror = open("/dev/tty", "w", buffering=1)
+except OSError:
+    mirror = sys.stderr
 
 cmd = json.loads(os.environ["ENTRY_CMD"])
 
@@ -438,19 +450,24 @@ sel.register(proc.stderr, selectors.EVENT_READ, data="err")
 
 events = []
 
+def emit(line):
+    try:
+        mirror.write(line)
+        mirror.flush()
+    except Exception:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+
 def handle_stream(fobj, label):
     line = fobj.readline()
     if line == "":
         sel.unregister(fobj)
         return
     if label == "err":
-        sys.stderr.write(line)
         prefix = "2> "
     else:
-        sys.stdout.write(line)
         prefix = ""
-    sys.stdout.flush()
-    sys.stderr.flush()
+    emit(line)
     events.append(prefix + line)
 
 while sel.get_map():
@@ -461,6 +478,8 @@ rc = proc.wait()
 
 transcript = "$ " + " ".join(cmd) + "\n" + "".join(events) + f"[exit {rc}]\n"
 print(transcript, end="")
+if mirror not in (sys.stderr, sys.stdout):
+    mirror.close()
 PY
 )"
   rc=$?
@@ -468,7 +487,8 @@ PY
   __clip_append_entry cmd \
     "ENTRY_CMD=$cmd_json" \
     "ENTRY_TRANSCRIPT=$transcript" \
-    "ENTRY_EXIT=$rc"
+    "ENTRY_EXIT=$rc" \
+    "ENTRY_SHELL=$shell_name"
 
   __clip_render_and_copy || return 1
 
