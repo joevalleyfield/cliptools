@@ -444,12 +444,19 @@ EOF
   [[ $APPEND -eq 0 ]] && __clip_reset_ledger
 
   local -a cmd=( "$@" )
-  local cmd_json transcript rc shell_name
+  local cmd_json transcript rc shell_name exit_code
+
   cmd_json="$(__clip_json_array "${cmd[@]}")"
   shell_name="$(__clip_shell_name)"
 
-  transcript="$(ENTRY_CMD="$cmd_json" CLIPTOOLS_FAKE_CLIPBOARD="${CLIPTOOLS_FAKE_CLIPBOARD:-}" python3 - <<'PY'
+  # Capture exit code from Python via temp file
+  local exit_code_file
+  exit_code_file="$(mktemp)"
+
+  transcript="$(ENTRY_CMD="$cmd_json" CLIPTOOLS_FAKE_CLIPBOARD="${CLIPTOOLS_FAKE_CLIPBOARD:-}" EXIT_CODE_FILE="$exit_code_file" python3 - <<'PY'
 import os, json, sys, selectors, subprocess
+
+exit_code_file = os.environ.get("EXIT_CODE_FILE", "")
 
 try:
     mirror = open("/dev/tty", "w", buffering=1)
@@ -491,23 +498,35 @@ while sel.get_map():
 
 rc = proc.wait()
 
+# Write exit code to file
+if exit_code_file:
+    with open(exit_code_file, "w") as f:
+        f.write(str(rc))
+
 transcript = "$ " + " ".join(cmd) + "\n" + "".join(events) + f"[exit {rc}]\n"
 print(transcript, end="")
 if mirror not in (sys.stderr, sys.stdout):
     mirror.close()
 PY
 )"
-  rc=$?
+  rm -f "$exit_code_file"
+
+  # Read exit code from file
+  if [[ -f "${exit_code_file:-}" ]]; then
+    exit_code="$(cat "$exit_code_file")"
+  else
+    exit_code=0
+  fi
 
   __clip_append_entry cmd \
     "ENTRY_CMD=$cmd_json" \
     "ENTRY_TRANSCRIPT=$transcript" \
-    "ENTRY_EXIT=$rc" \
+    "ENTRY_EXIT=$exit_code" \
     "ENTRY_SHELL=$shell_name"
 
   __clip_render_and_copy || return 1
 
-  return "$rc"
+  return "$exit_code"
 }
 
 cliprender() {
