@@ -1,8 +1,8 @@
 # cliptools
 
-A small collection of Zsh utilities for capturing command output, file
+A small collection of shell utilities for capturing command output, file
 contents, and clipboard bundles in a format that is easy for humans and
-LLMs to consume.
+LLMs to consume. Works in Zsh, Bash, and MSYS2/Git Bash.
 
 The tools revolve around a simple JSONL session log and a stable,
 machine-readable bundle format. Everything is designed to support fast

@@ -1,4 +1,4 @@
-#!/usr/bin/env zsh
+#!/usr/bin/env bash
 set -euo pipefail
 
 # Global test environment
@@ -167,7 +167,7 @@ step_then_ledger_contains() {
   expected="${expected%% *}"    # trim any following text
 
   # Basic validation
-  [[ "$expected" =~ '^[0-9]+$' ]] || fail "Invalid count: $expected"
+  [[ "$expected" =~ ^[0-9]+$ ]] || fail "Invalid count: $expected"
 
   count="$(wc -l < "$LEDGER" | tr -d '[:space:]')"
 

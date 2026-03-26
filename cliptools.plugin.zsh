@@ -69,8 +69,9 @@ __clip_lang() {
 
 __clip_abspath() {
   local f="$1" dir base
-  dir="$(cd "$(command dirname "$f")" 2>/dev/null && pwd -P)" || return 1
+  dir="$(cd "$(command dirname "$f")" 2>/dev/null && pwd -P || echo "$PWD")"
   base="$(command basename "$f")"
+  dir="$(printf '%s' "$dir" | tr '\\' '/')"
   printf "%s/%s" "$dir" "$base"
 }
 
@@ -81,8 +82,11 @@ __clip_relpath() {
   else
     root="$PWD"
   fi
-  root_real="$(cd "$root" 2>/dev/null && pwd -P)"
-  pwd_real="$(pwd -P)"
+  root_real="$(cd "$root" 2>/dev/null && pwd -P || echo "$root")"
+  pwd_real="$(pwd -P || echo "$PWD")"
+  root_real="$(printf '%s' "$root_real" | tr '\\' '/')"
+  pwd_real="$(printf '%s' "$pwd_real" | tr '\\' '/')"
+  abs="$(printf '%s' "$abs" | tr '\\' '/')"
   case "$abs" in
     "$root_real"/*) printf "%s" "${abs#$root_real/}" ;;
     "$pwd_real"/*) printf "%s" "${abs#$pwd_real/}" ;;
@@ -106,11 +110,22 @@ __clip_pbcopy() {
     cat > "${CLIPTOOLS_FAKE_CLIPBOARD}"
     return 0
   fi
-  if ! command -v pbcopy >/dev/null 2>&1; then
-    echo "cliptools: pbcopy not found (macOS clipboard required)" >&2
-    return 1
+  if command -v pbcopy >/dev/null 2>&1; then
+    command pbcopy
+    return 0
   fi
-  command pbcopy
+  if command -v clip.exe >/dev/null 2>&1; then
+    clip.exe
+    return 0
+  fi
+  if command -v powershell.exe >/dev/null 2>&1; then
+    powershell.exe -Command "Get-Clipboard" > /dev/null 2>&1 && {
+      cat | powershell.exe -Command "Set-Clipboard -InputObject (Get-Content -Raw -Encoding UTF8)"
+      return 0
+    }
+  fi
+  echo "cliptools: clipboard not found (pbcopy or clip.exe required)" >&2
+  return 1
 }
 
 __clip_json_array() {
@@ -314,7 +329,7 @@ __clip_capture_file_entry() {
   fi
 
   if [[ $skip_bin -eq 1 ]] && __clip_is_binary "$f"; then
-    size=$(command stat -f%z "$f" 2>/dev/null || command wc -c <"$f")
+    size=$(command wc -c <"$f" 2>/dev/null || echo 0)
     size="${size//[[:space:]]/}"
     __clip_append_entry file "ENTRY_PATH=$showpath" "ENTRY_SKIP=binary" "ENTRY_BYTES=$size"
     return 0

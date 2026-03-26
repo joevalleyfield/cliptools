@@ -1,4 +1,4 @@
-#!/usr/bin/env zsh
+#!/usr/bin/env bash
 set -euo pipefail
 
 # Cucumber-like bootstrapping -----------------------------------------------
@@ -17,7 +17,7 @@ run_feature() {
   local feature="$1"
   local line
 
-  echo "=== Running feature: ${feature:t} ==="
+  echo "=== Running feature: ${feature##*/} ==="
 
   while IFS= read -r line || [[ -n "$line" ]]; do
     # Trim leading whitespace
@@ -51,7 +51,7 @@ run_feature() {
     esac
   done < "$feature"
 
-  echo "--- Passed: ${feature:t} ---"
+  echo "--- Passed: ${feature##*/} ---"
   echo
 }
 
